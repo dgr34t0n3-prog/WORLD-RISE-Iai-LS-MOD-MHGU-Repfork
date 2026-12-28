@@ -36,7 +36,9 @@ jobs:
           cargo +nightly install cargo-mhgu-forge --version 1.5.0 --locked
       - name: Build
         working-directory: 01_plugins/mhw_ls_rebuild
-        run: cargo forge build --release
+        run: |
+          rm -f mhw_ls_rebuild.nro
+          cargo forge build --release
       - uses: actions/upload-artifact@v4
         with:
           name: mhw_ls_rebuild-${{ matrix.variant }}
