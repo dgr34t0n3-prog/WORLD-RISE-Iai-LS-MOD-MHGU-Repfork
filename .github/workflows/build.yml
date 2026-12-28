@@ -9,8 +9,11 @@ on:
         description: "Helm Breaker delayed hit damage, percent of the counter hit"
         default: "75"
       sacred_hits:
-        description: "Extra delayed hits for Sacred Sheathe (0 to 3)"
+        description: "Most extra hits from a charged Sacred Sheathe (0 to 3)"
         default: "3"
+      valor_drain:
+        description: "Valor gauge loss in percent (50 = lasts twice as long, 100 = normal)"
+        default: "50"
       extra_hits:
         description: "Extra delayed hits after an Iai Spirit counter (0, 1 or 2)"
         default: "2"
@@ -42,6 +45,7 @@ jobs:
           EXTRA: ${{ inputs.extra_hits }}
           HELM_PCT: ${{ inputs.helm_percent }}
           SACRED: ${{ inputs.sacred_hits }}
+          VALOR_DRAIN: ${{ inputs.valor_drain }}
         run: |
           python3 - <<'PY'
           import os,re
@@ -60,12 +64,12 @@ jobs:
           sub(f,r"i<8;(\+\+i\)\{\s+WFollow \*job=world_follow\+i;)",lambda m:"i<11;"+m[1])
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
               /* Extra delayed hits after a successful Iai Spirit Slash counter. */
-              for(unsigned n=0;n<(world_sacred?{sacred}u:job->kind==3?{hits}u:0u);++n){{
+              for(unsigned n=0;n<(world_sacred?(world_sacred<{sacred}u?world_sacred:{sacred}u):job->kind==3?{hits}u:0u);++n){{
                   world_follow[8+n]=*job;
                   world_follow[8+n].remaining+=.1f*(float)(n+1);
                   world_follow[8+n].emitted=n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};world_sacred=ml_sacred;")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};world_sacred=ml_sacred?1u+(v_charge>=1.f)+(v_charge>=2.f):0u;v_charge=0;")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
@@ -83,6 +87,40 @@ jobs:
               }
               ml_b_was=(raw&0x4000)!=0;
               pad_valid=1;""")
+          # Valor uptime: give back part of every V-Gauge loss while Valor is active.
+          drain=int(os.environ["VALOR_DRAIN"]); assert 1<=drain<=100
+          sub(g,r"world_sacred;",lambda m:m[0]+"\nstatic u32 v_actor,v_last,v_owed;")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:f"""{{
+                          u32 now=word(a,10128),on=o.alive&&ml_valor_active(a)&&now<=1000u;
+                          if(on&&v_actor==(u32)(uptr)a&&now<v_last){{
+                              v_owed+=(v_last-now)*{100-drain}u;
+                              now+=v_owed/100u;v_owed%=100u;put(a,10128,now);
+                          }}
+                          v_actor=on?(u32)(uptr)a:0;v_last=now;if(!on)v_owed=0;
+                      }}
+                      """+m[0])
+          # Sacred Sheathe charge: time held in the stance sets level 1 to 3.
+          sub(g,r"v_owed;",lambda m:m[0]+"\nstatic float v_charge;")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(world.move==W_SHEATHE)v_charge+=dt;else if(world.move!=W_BIG)v_charge=0;\n            "+m[0])
+          # Sacred Sheathe animations: after ZR+B, point the stance and Big Iai slots at
+          # the copied clips (208 and 212). Motion ids stay the same, so move logic is unchanged.
+          code="""static u32 sa_orig[6];
+          static void sacred_anim(void *a,u32 motion)
+          {
+              static const u16 slots[6]={251,230,239,240,241,245};
+              u32 i=0;while(i<6&&motion!=0x500u+slots[i])++i;
+              if(i==6)return;
+              void *res=(void *)(uptr)word(a,0xf04+5*4);
+              void *bank=res?(void *)(uptr)word(res,0x64):0;
+              if(!bank||word(bank,0)!=0x00544d4cu||u16(bank,6)<=251)return;
+              u32 alt=word(bank,8+4*(i<2?208:212)),entry=8+4*slots[i],cur=word(bank,entry);
+              if(!alt||!cur)return;
+              if(cur!=alt)sa_orig[i]=cur;
+              if(sa_orig[i])put(bank,entry,ml_sacred?alt:sa_orig[i]);
+          }
+          """
+          sub(g,r'static uptr __attribute__\(\(pcs\("aapcs-vfp"\)\)\) layer_hook',lambda m:code.replace("u16 slots","uint16_t slots")+m[0])
+          sub(g,r"uptr result=original_layer\(a,layer,motion",lambda m:"if(layer==0&&local_ls(a))sacred_anim(a,motion);\n    "+m[0])
           PY
       - name: Install tools
         run: |
