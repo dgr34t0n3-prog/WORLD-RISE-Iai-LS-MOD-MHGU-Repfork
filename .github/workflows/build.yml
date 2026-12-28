@@ -40,5 +40,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mhw_ls_rebuild-${{ matrix.variant }}
-          path: 01_plugins/mhw_ls_rebuild/target/**/*.nro
+          path: 01_plugins/mhw_ls_rebuild/mhw_ls_rebuild.nro
           if-no-files-found: error
