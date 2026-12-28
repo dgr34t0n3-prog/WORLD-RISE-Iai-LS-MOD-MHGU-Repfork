@@ -31,7 +31,7 @@ jobs:
           f=01_plugins/mhw_ls_rebuild/c/world_core.h
           sed -i "s/define W_ISS_DAMAGE_SCALE 0\.50f/define W_ISS_DAMAGE_SCALE ${ISS}f/" $f
           grep "define W_ISS_DAMAGE_SCALE ${ISS}f" $f
-      - name: Add extra counter hits
+      - name: Patch delayed hits
         env:
           EXTRA: ${{ inputs.extra_hits }}
         run: |
@@ -57,6 +57,12 @@ jobs:
                   world_follow[8+n].emitted=n+1;
               }}""")
           sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=(WFollow){0};")
+          # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
+          sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
+          # Helm Breaker delayed hits use the same hit record as the Iai counter's.
+          sub(f,r"unsigned source=\(job->kind==1\?\(job->emitted==6\?1020:1000\):1010\)\+job->tier",
+              lambda m:"unsigned source=1010+job->tier")
+          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"")
           PY
       - name: Install tools
         run: |
