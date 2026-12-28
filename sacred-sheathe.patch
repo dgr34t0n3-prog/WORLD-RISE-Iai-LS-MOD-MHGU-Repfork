@@ -1,0 +1,229 @@
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/build.rs ./01_plugins/mhw_ls_rebuild/build.rs
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/build.rs	2026-12-28 15:48:12.146930877 +0000
++++ ./01_plugins/mhw_ls_rebuild/build.rs	2026-12-28 15:48:12.187590082 +0000
+@@ -20,6 +20,9 @@
+     println!("cargo:rerun-if-env-changed=ML_WORLD_R_COMBOS");
+     println!("cargo:rustc-check-cfg=cfg(ml_world_r_combos)");
+     if r_combos {println!("cargo:rustc-cfg=ml_world_r_combos");}
++    let sacred=env::var("ML_WORLD_SACRED").as_deref()==Ok("1");
++    assert!(!sacred||r_combos,"Sacred Sheathe needs the R combo layout so ZR+B is free");
++    println!("cargo:rerun-if-env-changed=ML_WORLD_SACRED");
+     let audio_probe=env::var("ML_WORLD_AUDIO_PROBE").as_deref()==Ok("1");
+     let fx_probe=env::var("ML_WORLD_FX_PROBE").as_deref()==Ok("1");
+     let presentation=env::var("ML_WORLD_PRESENTATION").as_deref()==Ok("1");
+@@ -58,6 +61,7 @@
+             .arg(if input_vm {"-DML_WORLD_INPUT_VM=1"} else {"-DML_WORLD_INPUT_VM=0"})
+             .arg(if art_sheathe {"-DML_WORLD_ART_SHEATHE_BUFFER=1"} else {"-DML_WORLD_ART_SHEATHE_BUFFER=0"})
+             .arg(if r_combos {"-DML_WORLD_R_COMBOS=1"} else {"-DML_WORLD_R_COMBOS=0"})
++            .arg(if sacred {"-DML_WORLD_SACRED=1"} else {"-DML_WORLD_SACRED=0"})
+             .arg(if audio_probe {"-DML_WORLD_AUDIO_PROBE=1"} else {"-DML_WORLD_AUDIO_PROBE=0"})
+             .arg(if fx_probe {"-DML_WORLD_FX_PROBE=1"} else {"-DML_WORLD_FX_PROBE=0"})
+             .arg(if presentation {"-DML_WORLD_PRESENTATION=1"} else {"-DML_WORLD_PRESENTATION=0"})
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_adapter.inc ./01_plugins/mhw_ls_rebuild/c/world_adapter.inc
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_adapter.inc	2026-12-28 15:48:12.147047449 +0000
++++ ./01_plugins/mhw_ls_rebuild/c/world_adapter.inc	2026-12-28 15:48:22.760377443 +0000
+@@ -164,6 +164,10 @@
+      * leaving the small Iai, Helm Breaker and every native hit untouched. */
+     if(own&&world.move==W_BIG)
+         scale*=W_ISS_DAMAGE_SCALE;
++#if ML_WORLD_SACRED
++    if(own&&world.move==W_BIG&&world.sacred_level)
++        scale*=W_SACRED_SCALE(world.sacred_level);
++#endif
+     if(own&&world.move==W_FORESIGHT&&world.foresight_gauge&&
+        (world.counter_success||world_counter_seen))
+         scale*=1.3f; /* Source wp03_param offset1317, native physical scale. */
+@@ -685,6 +689,11 @@
+             world_r_gate.owner_action=u16(a,ACTION);world_r_gate.owner_state=u16(a,STATE);return 1;
+         }
+     }
++#if ML_WORLD_SACRED
++    /* Swallow GU's roll so ZR+B can become Sacred Sheathe. */
++    if(partner==(ML_ZR|ML_B)&&!(held&ML_R)&&source!=1&&event&&
++       ((event->input[WI_SHEATHE.word]>>WI_SHEATHE.shift)&3))return 1;
++#endif
+     if(!(held&ML_R))return 0;
+     if(source==1)return partner==ML_X;
+     WInput input;
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_command_driver.inc ./01_plugins/mhw_ls_rebuild/c/world_command_driver.inc
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_command_driver.inc	2026-12-28 15:48:12.147143789 +0000
++++ ./01_plugins/mhw_ls_rebuild/c/world_command_driver.inc	2026-12-28 15:48:12.186735688 +0000
+@@ -287,6 +287,40 @@
+         unsigned main=s->main_source;s->main_source=0;
+         return ground_motion(s,main,source,frame,W_MOTION);
+     }
++#if ML_WORLD_SACRED
++    /* ZR+B after an attack, inside the same cancel window as R+B. */
++    if(s->move!=W_SHEATHE&&source!=1&&o->grounded&&event&&
++       (b->held&(ML_R|ML_ZR|ML_B))==(ML_ZR|ML_B)&&(fresh&ML_B)&&
++       ((event->input[WI_SHEATHE.word]>>WI_SHEATHE.shift)&3)){
++        WObservation slow=*o;
++#if ML_WORLD_QUICK_SHEATHE_RISE
++        slow.quick_skill=0; /* always the slow sheathe clip */
++#endif
++        WDecision d=enter(s,&slow,W_SHEATHE,ML_ZR|ML_B);
++        s->sacred=1;
++        return d;
++    }
++    if(s->move==W_SHEATHE&&s->sacred){
++        if(!(event&&event->phase==1))return (WDecision){0}; /* still sheathing */
++        if((fresh&ML_B)&&!(b->held&ML_ZR)&&s->controls.buttons[3].edge){
++            WDecision d=w_leave(s);d.kind=W_ROLL;
++            d.heading=b->magnitude>=50?b->input_heading:b->heading;
++            return d;
++        }
++        if(b->simulation_delta>0&&b->simulation_delta<30)
++            s->sacred_charge+=b->simulation_delta/60;
++        if((b->held&ML_ZR)&&s->sacred_charge<W_SACRED_MAX_SECONDS)return (WDecision){0};
++        unsigned level=s->sacred_charge>=W_SACRED_LEVEL3_SECONDS?3:
++            s->sacred_charge>=W_SACRED_LEVEL2_SECONDS?2:1;
++        unsigned cap=o->rank?o->rank:1;
++        if(level>cap)level=cap;
++        WDecision d=enter(s,o,W_BIG,ML_ZR);
++        s->sacred_level=level;
++        s->rank_paid=1; /* a release never grants the Iai counter level-up */
++        if(o->rank)d.rank_delta-=1;
++        return d;
++    }
++#endif
+     if(s->move==W_SHEATHE){
+         if(event&&event->phase==1&&b->simulation_delta>0&&b->simulation_delta<30)
+             s->hold_seconds+=b->simulation_delta/60;
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_core.c ./01_plugins/mhw_ls_rebuild/c/world_core.c
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_core.c	2026-12-28 15:48:12.147175581 +0000
++++ ./01_plugins/mhw_ls_rebuild/c/world_core.c	2026-12-28 15:48:12.186409777 +0000
+@@ -327,6 +327,9 @@
+     /* A missed Iai Spirit Slash no longer spends a spirit level. */
+     if(s->helm_cost_pending&&s->rank)d.rank_delta-=1;
+     s->helm_cost_pending=0;
++#if ML_WORLD_SACRED
++    s->sacred=s->sacred_level=0;s->sacred_charge=0;
++#endif
+     s->move=s->bound=s->queued=0;s->source=s->slot=0;s->ground_node=s->main_source=0;
+     s->follow_ready=s->iss_r_held=s->iss_r_clear=s->iss_b_held=0;
+     s->iss_zr_frame=s->land_zr_wait=0;
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_core.h ./01_plugins/mhw_ls_rebuild/c/world_core.h
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/c/world_core.h	2026-12-28 15:48:12.147195078 +0000
++++ ./01_plugins/mhw_ls_rebuild/c/world_core.h	2026-12-28 15:48:12.186053406 +0000
+@@ -162,7 +162,19 @@
+     float queue_until,hold_seconds,last_frame,helm_cost_seconds,solo_age;
+     /* 登龙腾空段：R 松开过一次后才允许“再按 R 直接下劈”。 */
+     unsigned helm_air_armed;
++#if ML_WORLD_SACRED
++    /* Sacred Sheathe: stance flag, charge time, level of the released slash. */
++    unsigned sacred,sacred_level;
++    float sacred_charge;
++#endif
+ } WState;
++#if ML_WORLD_SACRED
++/* Tuning values. These are estimates, not datamined Sunbreak numbers. */
++#define W_SACRED_LEVEL2_SECONDS 0.8f
++#define W_SACRED_LEVEL3_SECONDS 1.6f
++#define W_SACRED_MAX_SECONDS 5.0f
++#define W_SACRED_SCALE(level) ((level)>=3?2.0f:(level)==2?1.4f:1.0f)
++#endif
+ const WClip *w_clip(unsigned source);
+ const WEvent *w_event(unsigned source,float frame);
+ enum {W_FLOAT_SPEED,W_FLOAT_TURN,W_FLOAT_CAMERA};
+diff -ruN /home/claude/orig/01_plugins/mhw_ls_rebuild/tests/sacred_sheathe_test.c ./01_plugins/mhw_ls_rebuild/tests/sacred_sheathe_test.c
+--- /home/claude/orig/01_plugins/mhw_ls_rebuild/tests/sacred_sheathe_test.c	1970-01-01 00:00:00.000000000 +0000
++++ ./01_plugins/mhw_ls_rebuild/tests/sacred_sheathe_test.c	2026-12-28 15:48:47.871215078 +0000
+@@ -0,0 +1,65 @@
++#include <assert.h>
++#include <stdio.h>
++#include "../c/world_core.h"
++static WState s;
++static WObservation o;
++static WDecision tick(float frame,unsigned held)
++{
++    o.base.animation_frame=frame;o.base.held=held;++o.base.sample_sequence;
++    WDecision d=w_step(&s,&o);w_input_finish(&s,&o,d);return d;
++}
++static void reset(unsigned idle)
++{
++    s=(WState){0};o=(WObservation){.base={.actor=1,.epoch=1,.sample_sequence=0,
++        .native_action=idle?0:4,.motion=idle?0x501:0x569,.simulation_delta=1,.gauge=100},
++        .state=idle?1:16,.drawn=1,.alive=1,.grounded=1,.rank=3,.resources_ready=1};
++    tick(0,0);tick(0,0);tick(0,0);
++}
++static void bind(WDecision d)
++{
++    assert(d.kind==W_ENTER||d.kind==W_MOTION);
++    o.state=16;o.base.native_action=w_action(d.move);o.base.motion=0x500+d.slot;
++    o.base.animation_frame=d.motion_contract?d.start:0;o.base.motion_finished=0;
++    int gauge=(int)o.base.gauge+d.gauge_delta;o.base.gauge=gauge<0?0:(unsigned)gauge;
++}
++static WDecision press(unsigned at,unsigned execute,unsigned keys)
++{
++    WDecision d={0};
++    for(unsigned f=at;f<=execute;++f){
++        d=tick((float)f,f<at+5?keys:0);
++        if(f<execute)assert(d.kind==W_KEEP);
++    }
++    return d;
++}
++/* Open Sacred Sheathe from an attack, hold ZR for `frames`, release. */
++static void sacred(unsigned rank,unsigned frames,unsigned level,int delta)
++{
++    reset(0);o.rank=rank;
++    WDecision d={0};
++    for(unsigned f=10;f<200&&d.kind!=W_ENTER;++f)d=tick((float)f,ML_ZR|ML_B);
++    assert(d.move==W_SHEATHE&&d.source==313&&s.sacred);bind(d);
++    unsigned f=0;
++    for(;f<272&&!(w_event(313,(float)f)&&w_event(313,(float)f)->phase==1);++f)
++        {WDecision q=tick((float)f,ML_ZR);if(q.kind!=W_KEEP){fprintf(stderr,"f=%u kind=%u move=%u rank=%u charge=%f\n",f,q.kind,q.move,o.rank,s.sacred_charge);return;}}
++    assert(f<272);
++    d=(WDecision){0};
++    for(unsigned i=0;i<frames&&d.kind!=W_ENTER;++i)d=tick((float)f,ML_ZR);
++    if(d.kind!=W_ENTER)d=tick((float)f,0); /* otherwise it auto released */
++    assert(d.kind==W_ENTER&&d.move==W_BIG&&s.sacred_level==level&&d.rank_delta==delta);
++    bind(d);o.counter=1;assert(tick(10,0).rank_delta==0);
++}
++int main(void)
++{
++    sacred(3,10,1,-1);
++    sacred(3,60,2,-1);
++    sacred(3,120,3,-1);
++    sacred(3,400,3,-1); /* auto release */
++    sacred(1,120,1,-1); /* capped by spirit level */
++    sacred(0,120,1,0);
++    /* R+B is still the Iai Special Sheathe. */
++    reset(0);WDecision d={0};
++    for(unsigned f=36;f<=80&&d.kind!=W_ENTER;++f)d=tick((float)f,f<41?ML_R|ML_B:0);
++    assert(d.kind==W_ENTER&&d.move==W_SHEATHE&&!s.sacred);
++    puts("PASS: Sacred Sheathe charge, release, level cost; R+B unchanged");
++    return 0;
++}
+diff -ruN /home/claude/orig/SACRED_SHEATHE.md ./SACRED_SHEATHE.md
+--- /home/claude/orig/SACRED_SHEATHE.md	1970-01-01 00:00:00.000000000 +0000
++++ ./SACRED_SHEATHE.md	2026-12-28 15:48:58.156990329 +0000
+@@ -0,0 +1,29 @@
++# Sacred Sheathe (experimental)
++
++## Controls (R layout)
++- R+B: Iai Special Sheathe (unchanged)
++- ZR+B after an attack: Sacred Sheathe. Hold ZR to charge, release to slash. B rolls out.
++- R+A Foresight Slash, R+X Spirit Thrust
++
++## Behaviour
++- Charge level 1/2/3 at 0 / 0.8 / 1.6 s after the blade is in; capped by spirit level.
++- Damage scale of the release: 1.0 / 1.4 / 2.0. Auto release at 5 s.
++- Release costs one spirit level.
++- Timings and scales are estimates (constants in c/world_core.h).
++
++## Not done
++- Sunbreak animations: uses the slow World sheathe and the Iai Spirit Slash as stand-ins.
++- Counter during the sheathe, hop while focusing, charge glow, per-level slash combos.
++
++## Build (from 01_plugins/mhw_ls_rebuild; needs Rust, cargo-forge, arm-none-eabi-gcc)
++    ML_WORLD_COMBAT=1 ML_WORLD_INPUT_VM=1 ML_WORLD_PRESENTATION=1 \
++    ML_WORLD_QUICK_SHEATHE_RISE=1 ML_WORLD_ART_SHEATHE_BUFFER=1 \
++    ML_WORLD_R_COMBOS=1 ML_WORLD_SACRED=1 cargo forge build --release
++
++Set ARM_NONE_EABI_GCC if the compiler is elsewhere. Put the new .nro in the
++R-version mod folder at romfs/nativeNX/plugins/ (back up the old one).
++
++## Test
++    gcc -DML_WORLD_SACRED=1 -DML_WORLD_COMBAT=1 -DML_WORLD_INPUT_VM=1 \
++      -DML_WORLD_QUICK_SHEATHE_RISE=1 -Ic -I../../.cache/mhw_ls_animation_port \
++      tests/sacred_sheathe_test.c c/world_core.c c/moveset.c -lm -o sacred_test && ./sacred_test
