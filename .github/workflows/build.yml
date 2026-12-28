@@ -5,6 +5,9 @@ on:
       iss_damage:
         description: "Iai Spirit Slash damage (1.0 = full, repo default is 0.50)"
         default: "1.0"
+      helm_percent:
+        description: "Helm Breaker delayed hit damage, percent of the counter hit"
+        default: "50"
       extra_hits:
         description: "Extra delayed hits after an Iai Spirit counter (0, 1 or 2)"
         default: "2"
@@ -34,6 +37,7 @@ jobs:
       - name: Patch delayed hits
         env:
           EXTRA: ${{ inputs.extra_hits }}
+          HELM_PCT: ${{ inputs.helm_percent }}
         run: |
           python3 - <<'PY'
           import os,re
@@ -62,7 +66,8 @@ jobs:
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
           sub(f,r"unsigned source=\(job->kind==1\?\(job->emitted==6\?1020:1000\):1010\)\+job->tier",
               lambda m:"unsigned source=1010+job->tier")
-          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"")
+          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"{uint16_t *mv=(uint16_t *)((uptr)collider+0x38);"
+              f"*mv=(uint16_t)((*mv*{int(os.environ['HELM_PCT'])}u+50u)/100u);}}")
           PY
       - name: Install tools
         run: |
