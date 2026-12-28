@@ -5,6 +5,9 @@ on:
       iss_damage:
         description: "Iai Spirit Slash damage (1.0 = full, repo default is 0.50)"
         default: "1.0"
+      extra_hits:
+        description: "Extra delayed hits after an Iai Spirit counter (0, 1 or 2)"
+        default: "2"
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,6 +31,33 @@ jobs:
           f=01_plugins/mhw_ls_rebuild/c/world_core.h
           sed -i "s/define W_ISS_DAMAGE_SCALE 0\.50f/define W_ISS_DAMAGE_SCALE ${ISS}f/" $f
           grep "define W_ISS_DAMAGE_SCALE ${ISS}f" $f
+      - name: Add extra counter hits
+        env:
+          EXTRA: ${{ inputs.extra_hits }}
+        run: |
+          python3 - <<'PY'
+          import os,re
+          base="01_plugins/mhw_ls_rebuild/c/"
+          hits=int(os.environ["EXTRA"]); assert 0<=hits<=2
+          def sub(name,pat,new):
+              p=base+name
+              s=open(p,encoding="utf-8",newline="").read()
+              s,n=re.subn(pat,lambda m:new(m),s)
+              assert n==1,(name,pat,n)
+              open(p,"w",encoding="utf-8",newline="").write(s)
+          f="world_follow.inc"
+          sub(f,r"static WFollow world_follow\[8\];",lambda m:"static WFollow world_follow[10];")
+          sub(f,r"i<8;\+\+i\)\{world_follow\[i\]\.live=0",lambda m:"i<10;++i){world_follow[i].live=0")
+          sub(f,r"i<8;(\+\+i\)\{\s+WFollow \*job=world_follow\+i;)",lambda m:"i<10;"+m[1])
+          sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
+              /* Extra delayed hits after a successful Iai Spirit Slash counter. */
+              if(job->kind==3)for(unsigned n=0;n<{hits}u;++n){{
+                  world_follow[8+n]=*job;
+                  world_follow[8+n].remaining+=.1f*(float)(n+1);
+                  world_follow[8+n].emitted=n+1;
+              }}""")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=(WFollow){0};")
+          PY
       - name: Install tools
         run: |
           sudo apt-get update
@@ -39,6 +69,7 @@ jobs:
         run: |
           rm -f mhw_ls_rebuild.nro
           cargo forge build --release
+          test -f mhw_ls_rebuild.nro
       - uses: actions/upload-artifact@v4
         with:
           name: mhw_ls_rebuild-${{ matrix.variant }}
