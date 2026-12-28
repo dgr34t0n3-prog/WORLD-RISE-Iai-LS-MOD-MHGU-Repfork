@@ -1,0 +1,44 @@
+name: Build Long Sword plugin
+on:
+  workflow_dispatch:
+    inputs:
+      iss_damage:
+        description: "Iai Spirit Slash damage (1.0 = full, repo default is 0.50)"
+        default: "1.0"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ZR, R]
+    env:
+      ML_WORLD_COMBAT: "1"
+      ML_WORLD_INPUT_VM: "1"
+      ML_WORLD_PRESENTATION: "1"
+      ML_WORLD_QUICK_SHEATHE_RISE: "1"
+      ML_WORLD_R_COMBOS: ${{ matrix.variant == 'R' && '1' || '0' }}
+      ARM_NONE_EABI_GCC: arm-none-eabi-gcc
+      ISS: ${{ inputs.iss_damage }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set Iai Spirit Slash damage
+        run: |
+          [[ "$ISS" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "Use a decimal such as 1.0"; exit 1; }
+          f=01_plugins/mhw_ls_rebuild/c/world_core.h
+          sed -i "s/define W_ISS_DAMAGE_SCALE 0\.50f/define W_ISS_DAMAGE_SCALE ${ISS}f/" $f
+          grep "define W_ISS_DAMAGE_SCALE ${ISS}f" $f
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+          rustup toolchain install nightly --component rust-src
+          cargo +nightly install cargo-mhgu-forge --version 1.5.0 --locked
+      - name: Build
+        working-directory: 01_plugins/mhw_ls_rebuild
+        run: cargo forge build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mhw_ls_rebuild-${{ matrix.variant }}
+          path: 01_plugins/mhw_ls_rebuild/target/**/*.nro
+          if-no-files-found: error
