@@ -1,0 +1,121 @@
+name: Build Valor Time plugin
+on:
+  workflow_dispatch:
+    inputs:
+      drain:
+        description: "Gauge loss in percent (50 = twice as long, 100 = normal)"
+        default: "50"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the plugin
+        env:
+          DRAIN: ${{ inputs.drain }}
+        run: |
+          [[ "$DRAIN" =~ ^([1-9][0-9]?|100)$ ]] || { echo "Use 1 to 100"; exit 1; }
+          src=01_plugins/mhw_ls_rebuild
+          mkdir -p valor/src
+          cp -r $src/.cargo $src/link $src/armv7a-none-eabi.json $src/rust-toolchain.toml $src/Cargo.lock valor/
+          cat > valor/Cargo.toml <<'TOML'
+          [package]
+          name = "valor_time"
+          version = "0.1.0"
+          edition = "2024"
+          [lib]
+          crate-type = ["cdylib"]
+          test = false
+          doctest = false
+          bench = false
+          [dependencies]
+          mhgu-forge = { version = "=1.5.0", features = ["imgui"] }
+          TOML
+          cat > valor/build.rs <<'RS'
+          fn main() {
+              let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+              println!("cargo:rustc-link-arg=-T{dir}/link/switch32.ld");
+              println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
+          }
+          RS
+          cat > valor/src/lib.rs <<RS
+          #![no_std]
+          use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+          use forge::log::prelude::*;
+
+          const DRAIN: u32 = $DRAIN;
+          static BASE: AtomicU32 = AtomicU32::new(0);
+          static ACTOR: AtomicU32 = AtomicU32::new(0);
+          static LAST: AtomicU32 = AtomicU32::new(0);
+          static OWED: AtomicU32 = AtomicU32::new(0);
+
+          fn read(at: u32) -> u32 {
+              unsafe { core::ptr::read_volatile(at as *const u32) }
+          }
+
+          /* Give back part of each V-Gauge loss while the local hunter is in Valor. */
+          fn tick(a: u32) {
+              let base = BASE.load(Relaxed);
+              if base == 0 || a == 0 || read(a + 0x13cc) & 1 == 0 {
+                  return;
+              }
+              let style: extern "C" fn(u32) -> i32 =
+                  unsafe { core::mem::transmute((base + 0x268818) as usize) };
+              if style(a) != 4 {
+                  return;
+              }
+              let mut now = read(a + 10128);
+              if read(a + 10056) & 0x400000 == 0 || now > 1000 {
+                  ACTOR.store(0, Relaxed);
+                  return;
+              }
+              let last = LAST.load(Relaxed);
+              if ACTOR.load(Relaxed) != a {
+                  OWED.store(0, Relaxed);
+              } else if now < last {
+                  let owed = OWED.load(Relaxed) + (last - now) * (100 - DRAIN);
+                  now += owed / 100;
+                  OWED.store(owed % 100, Relaxed);
+                  unsafe { core::ptr::write_volatile((a + 10128) as *mut u32, now) };
+              }
+              ACTOR.store(a, Relaxed);
+              LAST.store(now, Relaxed);
+          }
+
+          #[forge::hook(offset = 0x002C_BFCC)]
+          fn common1(a: u32, b: u32, c: u32, d: u32) -> u32 {
+              let value = original!(a, b, c, d);
+              tick(a);
+              value
+          }
+
+          #[forge::hook(offset = 0x002E_5810)]
+          fn common2(a: u32, b: u32, c: u32, d: u32) -> u32 {
+              let value = original!(a, b, c, d);
+              tick(a);
+              value
+          }
+
+          #[forge::entry]
+          fn main() {
+              let base = forge::mem::text_addr();
+              BASE.store(base, Relaxed);
+              forge::install_hook!(base, common1);
+              forge::install_hook!(base, common2);
+              info!("[valor-time] installed");
+          }
+          RS
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+          rustup toolchain install nightly --component rust-src
+          cargo +nightly install cargo-mhgu-forge --version 1.5.0 --locked
+      - name: Build
+        working-directory: valor
+        run: cargo forge build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valor_time
+          path: valor/valor_time.nro
+          if-no-files-found: error
