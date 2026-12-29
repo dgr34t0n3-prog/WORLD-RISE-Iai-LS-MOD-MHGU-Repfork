@@ -65,14 +65,14 @@ jobs:
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
               /* Extra delayed hits. Sacred on red or Valor blade: three staged hits. */
               const unsigned staged=world_sacred!=0u;
-              if(staged){{job->remaining=.2f;job->emitted=10;job->tier=3;}}
+              if(staged){{job->remaining=.05f;job->emitted=10;job->tier=3;}}
               const unsigned extra=staged?world_sacred-1u:job->kind==3?{hits}u:0u;
               for(unsigned n=0;n<extra;++n){{
                   world_follow[8+n]=*job;
-                  world_follow[8+n].remaining+=(staged?1.35f:.1f)*(float)(n+1);
+                  world_follow[8+n].remaining+=(staged?(n?1.30f:.40f):.1f*(float)(n+1));
                   world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{u32 lv=v_charge>=1.5f?3u:v_charge>=1.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?319u:lv==2u?168u:75u;sacred_struck=0;}")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{u32 lv=v_charge>=1.5f?3u:v_charge>=1.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?158u:lv==2u?66u:29u;sacred_struck=0;}")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
@@ -162,7 +162,7 @@ jobs:
           # Each strike spends one spirit level; Valor blue is left alone.
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sacred_struck;")
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""if(world.move==W_BIG&&ml_sacred_len&&world_bound&&u16(a,MOTION)==0x500+world.slot){
-                          static const float at[3]={16.f,91.f,198.f};
+                          static const float at[3]={12.f,40.f,85.f};
                           if(sacred_struck<world_sacred&&real(a,FRAME)>=at[sacred_struck]){
                               if(world.rank&&world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
                               ++sacred_struck;
@@ -171,7 +171,7 @@ jobs:
                       """+m[0])
           # After the third strike, a fresh R performs GU's Spirit Roundslash.
           sub(drv,r"if\(s->move==W_BIG\)\{(?=\s+/\* Debounce)",lambda m:m[0]+"""
-                  if(ml_sacred_len==319u&&frame>=210.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
+                  if(ml_sacred_len==158u&&frame>=110.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
                       WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;
                       d.heading=o->base.heading;return d;
                   }""")
@@ -204,6 +204,9 @@ jobs:
                           log_event("sacred_slash",(u32)(uptr)a,world_sacred,(u32)(v_charge*1000.f),fr);
                       }
                       v_charge=0;}""")
+          # Sacred clips have no root turn, so don't apply Big Iai's half turn to the hunter.
+          sub("world_adapter.inc",r"w_root_heading\(world\.source,real\(a,FRAME\)\)",
+              lambda m:"(ml_sacred_len?0:"+m[0]+")")
           PY
       - name: Install tools
         run: |
