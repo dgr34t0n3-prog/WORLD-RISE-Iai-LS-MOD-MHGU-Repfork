@@ -64,15 +64,15 @@ jobs:
           sub(f,r"i<8;(\+\+i\)\{\s+WFollow \*job=world_follow\+i;)",lambda m:"i<11;"+m[1])
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
               /* Extra delayed hits. Sacred on red or Valor blade: three staged hits. */
-              const unsigned staged=world_sacred&&tier>=3u;
-              if(staged){{job->remaining=.2f;job->emitted=10;}}
-              const unsigned extra=staged?2u:world_sacred?(world_sacred<{sacred}u?world_sacred:{sacred}u):job->kind==3?{hits}u:0u;
+              const unsigned staged=world_sacred!=0u;
+              if(staged){{job->remaining=.2f;job->emitted=10;job->tier=3;}}
+              const unsigned extra=staged?world_sacred-1u:job->kind==3?{hits}u:0u;
               for(unsigned n=0;n<extra;++n){{
                   world_follow[8+n]=*job;
-                  world_follow[8+n].remaining+=(staged?.25f:.1f)*(float)(n+1);
+                  world_follow[8+n].remaining+=(staged?1.35f:.1f)*(float)(n+1);
                   world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};world_sacred=ml_sacred?1u+(v_charge>=1.f)+(v_charge>=2.f):0u;v_charge=0;")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{u32 lv=v_charge>=1.5f?3u:v_charge>=1.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?319u:lv==2u?168u:75u;sacred_struck=0;}")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
@@ -108,7 +108,7 @@ jobs:
           # Sacred Sheathe animations: overwrite the motion headers with the copied clips
           # while ZR+B is armed, and restore them otherwise. Motion ids stay the same.
           code="""static u32 sa_save[7][16],sa_valid[7],sa_last=~0u;
-          static void sacred_anim(void *a)
+          static void sacred_anim(void *a,u32 on)
           {
               static const uint16_t slots[7]={251,230,238,239,240,241,245};
               void *res=(void *)(uptr)word(a,0xf04+5*4);
@@ -122,14 +122,14 @@ jobs:
                   const u32 *alt=(const u32 *)(uptr)(n<0x01000000u?bank+n:n);
                   u32 same=1;for(u32 k=0;k<16;++k)if(to[k]!=alt[k])same=0;
                   if(!same){for(u32 k=0;k<16;++k)sa_save[i][k]=to[k];sa_valid[i]=1;}
-                  if(ml_sacred){for(u32 k=0;k<16;++k)to[k]=alt[k];}
+                  if(on){for(u32 k=0;k<16;++k)to[k]=alt[k];}
                   else if(same&&sa_valid[i]){for(u32 k=0;k<16;++k)to[k]=sa_save[i][k];}
               }
               if(sa_last!=ml_sacred){sa_last=ml_sacred;log_event("sacred_anim",(u32)(uptr)a,ml_sacred,bank,0);}
           }
           """
           sub(g,r'#include "world_adapter\.inc"',lambda m:code+m[0])
-          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"sacred_anim(a);\n            "+m[0])
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"sacred_anim(a,ml_sacred||(world.move==W_BIG&&ml_sacred_len));\n            "+m[0])
           # Sacred stance: hold ZR to charge, let go to slash (and counter).
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sr_held,sr_pulse;")
           sub(g,r"ml_b_was=\(raw&0x4000\)!=0;",lambda m:m[0]+"""
@@ -145,6 +145,33 @@ jobs:
               }
               """+m[0])
           sub(f,r"world_fx_hit\(a,point,job->emitted\);",lambda m:"world_fx_hit(a,point,job->emitted>=10?job->emitted-10:job->emitted);")
+          # The joined Sacred slash is 319 frames (release, finish, final): let the move run that long.
+          core="world_core.c"; drv="world_command_driver.inc"
+          sub(core,r"\A",lambda m:"unsigned ml_sacred_len;\n")
+          sub(g,r"static float v_charge;",lambda m:m[0]+"\nextern unsigned ml_sacred_len;")
+          def lengths(name,helper):
+              p=base+name; t=open(p,encoding="utf-8",newline="").read()
+              t,n=re.subn(r"frame>=w_clip\(source\)->length-1",
+                          "frame>=((s->move==W_BIG&&ml_sacred_len)?ml_sacred_len:w_clip(source)->length)-1",t)
+              assert n>0,name
+              open(p,"w",encoding="utf-8",newline="").write(t)
+          lengths(core,0); lengths(drv,0)
+          # Each strike spends one spirit level; Valor blue is left alone.
+          sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sacred_struck;")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""if(world.move==W_BIG&&ml_sacred_len&&world_bound&&u16(a,MOTION)==0x500+world.slot){
+                          static const float at[3]={16.f,91.f,198.f};
+                          if(sacred_struck<world_sacred&&real(a,FRAME)>=at[sacred_struck]){
+                              if(world.rank&&world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
+                              ++sacred_struck;
+                          }
+                      }
+                      """+m[0])
+          # After the third strike, a fresh R performs GU's Spirit Roundslash.
+          sub(drv,r"if\(s->move==W_BIG\)\{(?=\s+/\* Debounce)",lambda m:m[0]+"""
+                  if(ml_sacred_len==319u&&frame>=210.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
+                      WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;
+                      d.heading=o->base.heading;return d;
+                  }""")
           PY
       - name: Install tools
         run: |
