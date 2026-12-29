@@ -162,9 +162,9 @@ jobs:
           # Each strike spends one spirit level; Valor blue is left alone.
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sacred_struck;")
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""if(world.move==W_BIG&&ml_sacred_len&&world_bound&&u16(a,MOTION)==0x500+world.slot){
-                          static const float at[3]={5.f,30.f,70.f};
+                          static const float at[3]={25.f,40.f,70.f};
                           if(sacred_struck<world_sacred&&real(a,FRAME)>=at[sacred_struck]){
-                              if(world.rank&&world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
+                              if(world.rank&&world.rank<4&&!ml_sacred_parried)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
                               ++sacred_struck;
                           }
                       }
@@ -174,7 +174,8 @@ jobs:
                   if(ml_sacred_len==141u&&frame>=105.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
                       WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;
                       d.heading=o->base.heading;return d;
-                  }""")
+                  }
+                  if(ml_sacred_len&&(b->held&ML_R)&&!b->motion_finished&&frame<(float)ml_sacred_len-2.f)return (WDecision){0};""")
           # Sacred stance: no 3.5 s timeout, and left stick + B dashes without leaving it.
           sub(core,r"unsigned ml_sacred_len;",lambda m:"unsigned ml_sacred_len,ml_sacred_flag;")
           sub(g,r"extern unsigned ml_sacred_len;",lambda m:"extern unsigned ml_sacred_len,ml_sacred_flag;\nstatic u32 ml_b_prev,ml_dash_req;")
@@ -245,6 +246,32 @@ jobs:
               world_follow_tick(a,last_dt);
           }""")
           sub("world_adapter.inc",r"sacred_anim\(a,ml_sacred",lambda m:"last_dt=dt;"+m[0])
+          # Sacred Sheathe counters and release hyper armor.
+          sub(core,r"ml_sacred_flag;",lambda m:"ml_sacred_flag,ml_sacred_break,ml_sacred_parried;")
+          sub(g,r"ml_sacred_flag;",lambda m:"ml_sacred_flag,ml_sacred_break,ml_sacred_parried;")
+          sub("world_adapter.inc",r"sacred_struck=0;",lambda m:m[0]+"ml_sacred_parried=0;")
+          sub("world_adapter.inc",r"unsigned armored=eligible&&world_armor>0;",lambda m:"""unsigned hyper=0;
+              if(eligible&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
+                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge<.6f&&world.rank){
+                      /* Passive counter while still sheathing: block, pay a level, end the stance. */
+                      *(unsigned char *)((uptr)a+0x31e0)=0;
+                      if(world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
+                      ml_sacred_break=1;ml_sacred=0;
+                      log_event("sacred_auto_counter",(u32)(uptr)a,world.rank,0,0);
+                  }else if(world.move==W_BIG&&ml_sacred_len){
+                      if(real(a,FRAME)<25.f){
+                          /* Timed counter: released just as the attack landed, no level cost. */
+                          *(unsigned char *)((uptr)a+0x31e0)=0;ml_sacred_parried=1;
+                          log_event("sacred_timed_counter",(u32)(uptr)a,(u32)real(a,FRAME),0,0);
+                      }else{
+                          /* Hyper armor: no flinch, reduced damage. */
+                          hyper=1;super=1;if(world_armor<.1f)world_armor=.1f;
+                      }
+                  }
+              }
+              unsigned armored=eligible&&(world_armor>0||hyper);""")
+          sub(drv,r"if\(s->move==W_SHEATHE\)\{",lambda m:m[0]+"""
+                  if(ml_sacred_break){ml_sacred_break=0;WDecision d=w_leave(s);d.kind=W_IDLE;return d;}""")
           PY
       - name: Install tools
         run: |
