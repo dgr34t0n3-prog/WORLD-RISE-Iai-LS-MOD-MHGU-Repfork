@@ -64,7 +64,7 @@ jobs:
           sub(f,r"i<8;(\+\+i\)\{\s+WFollow \*job=world_follow\+i;)",lambda m:"i<11;"+m[1])
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
               /* Extra delayed hits. Sacred on red or Valor blade: three staged hits. */
-              const unsigned staged=world_sacred!=0u;
+              const unsigned staged=!helm&&world_sacred!=0u;
               if(staged){{job->remaining=1.f;job->emitted=10;job->tier=3;}}
               const unsigned extra=staged?world_sacred-1u:job->kind==3?{hits}u:0u;
               for(unsigned n=0;n<extra;++n){{
@@ -230,6 +230,21 @@ jobs:
                               }
                       }
                       """+m[0])
+          # Keep Helm Breaker's delayed hits running while the hunter's weapon update is
+          # paused (knockdown): tick them from the per-frame pad sample instead.
+          sub(g,r"static u32 sac_face;",lambda m:m[0]+"\nstatic float last_dt=1.f/60.f;\nstatic void ml_follow_fallback(void);")
+          sub(g,r"\+\+sample_sequence;ml_pad_read\(\);",lambda m:m[0]+"ml_follow_fallback();")
+          sub(g,r'#include "world_adapter\.inc"',lambda m:m[0]+"""
+          static void ml_follow_fallback(void)
+          {
+              void *a=(void *)(uptr)world.actor;
+              if(!a||world_last_sample+4u>=sample_sequence)return;
+              unsigned waiting=0;
+              for(unsigned i=0;i<7;++i)if(world_follow[i].live&&world_follow[i].kind==1)waiting=1;
+              if(!waiting||!local_ls(a)||byte(a,AREA)!=world.epoch||(int16_t)u16(a,HP)<=0)return;
+              world_follow_tick(a,last_dt);
+          }""")
+          sub("world_adapter.inc",r"sacred_anim\(a,ml_sacred",lambda m:"last_dt=dt;"+m[0])
           PY
       - name: Install tools
         run: |
