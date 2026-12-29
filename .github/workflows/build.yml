@@ -224,8 +224,10 @@ jobs:
                           static const float land[3]={18.f,43.f,96.f};
                           int playing=world_bound&&u16(a,MOTION)==0x500+world.slot;
                           for(unsigned j=7;j<10;++j)
-                              if(world_follow[j].live&&world_follow[j].emitted>=10)
-                                  world_follow[j].remaining=playing&&real(a,FRAME)>=land[world_follow[j].emitted-10]?0.f:1.f;
+                              if(world_follow[j].live&&world_follow[j].emitted>=10){
+                                  world_follow[j].remaining=playing&&real(a,FRAME)>=land[world_follow[j].emitted-10]?.001f:1.f;
+                                  world_follow[j].age=world_elapsed;
+                              }
                       }
                       """+m[0])
           PY
