@@ -104,16 +104,16 @@ jobs:
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(world.move==W_SHEATHE)v_charge+=dt;else if(world.move!=W_BIG)v_charge=0;\n            "+m[0])
           # Sacred Sheathe animations: after ZR+B, point the stance and Big Iai slots at
           # the copied clips (208 and 212). Motion ids stay the same, so move logic is unchanged.
-          code="""static u32 sa_orig[6];
+          code="""static u32 sa_orig[7];
           static void sacred_anim(void *a,u32 motion)
           {
-              static const u16 slots[6]={251,230,239,240,241,245};
-              u32 i=0;while(i<6&&motion!=0x500u+slots[i])++i;
-              if(i==6)return;
+              static const u16 slots[7]={251,230,238,239,240,241,245};
+              u32 i=0;while(i<7&&motion!=0x500u+slots[i])++i;
+              if(i==7)return;
               void *res=(void *)(uptr)word(a,0xf04+5*4);
               void *bank=res?(void *)(uptr)word(res,0x64):0;
               if(!bank||word(bank,0)!=0x00544d4cu||u16(bank,6)<=251)return;
-              u32 alt=word(bank,8+4*(i<2?208:212)),entry=8+4*slots[i],cur=word(bank,entry);
+              u32 alt=word(bank,8+4*(i<3?208:212)),entry=8+4*slots[i],cur=word(bank,entry);
               if(!alt||!cur)return;
               if(cur!=alt)sa_orig[i]=cur;
               if(sa_orig[i])put(bank,entry,ml_sacred?alt:sa_orig[i]);
@@ -121,6 +121,14 @@ jobs:
           """
           sub(g,r'static uptr __attribute__\(\(pcs\("aapcs-vfp"\)\)\) layer_hook',lambda m:code.replace("u16 slots","uint16_t slots")+m[0])
           sub(g,r"uptr result=original_layer\(a,layer,motion",lambda m:"if(layer==0&&local_ls(a))sacred_anim(a,motion);\n    "+m[0])
+          # Sacred stance: hold ZR to charge, let go to slash (and counter).
+          sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sr_held,sr_pulse;")
+          sub(g,r"ml_b_was=\(raw&0x4000\)!=0;",lambda m:m[0]+"""
+              if(ml_sacred&&v_charge>0.f&&!(raw&0x4000)){
+                  if(raw&0x800){sr_held=1;held&=~(ML_R|ML_ZR);}
+                  else if(sr_held){sr_held=0;sr_pulse=20;}
+              }else if(!ml_sacred)sr_held=sr_pulse=0;
+              if(sr_pulse){--sr_pulse;held=(held&~ML_ZR)|ML_R;}""")
           PY
       - name: Install tools
         run: |
