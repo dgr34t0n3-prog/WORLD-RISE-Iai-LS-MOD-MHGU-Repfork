@@ -86,9 +86,11 @@ jobs:
           sub(g,r"pad_valid=1;(?=\s+\}\s+void ml_pad_refresh)",lambda m:"""if(raw&0x4000){
                   if(!ml_b_was)ml_sacred=0;
                   if(raw&0x800)ml_sacred=1;else if(raw&0x200)ml_sacred=0;
-                  if(raw&0xa00)held=(held&~ML_ZR)|ML_R;
+                  if((raw&0xa00)&&!(ml_sacred&&v_charge>0.f))held=(held&~ML_ZR)|ML_R;
               }
+              ml_b_prev=ml_b_was;
               ml_b_was=(raw&0x4000)!=0;
+              ml_sacred_flag=ml_sacred;
               pad_valid=1;""")
           # Valor uptime: give back part of every V-Gauge loss while Valor is active.
           drain=int(os.environ["VALOR_DRAIN"]); assert 1<=drain<=100
@@ -133,7 +135,8 @@ jobs:
           # Sacred stance: hold ZR to charge, let go to slash (and counter).
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sr_held,sr_pulse;")
           sub(g,r"ml_b_was=\(raw&0x4000\)!=0;",lambda m:m[0]+"""
-              if(ml_sacred&&v_charge>0.f&&!(raw&0x4000)){
+              if(ml_sacred&&v_charge>0.f){
+                  if((raw&0x4000)&&!ml_b_prev)ml_dash_req=1;
                   if(raw&0x800){sr_held=1;held&=~(ML_R|ML_ZR);}
                   else if(sr_held){sr_held=0;sr_pulse=20;}
               }else if(!ml_sacred)sr_held=sr_pulse=0;
@@ -168,6 +171,58 @@ jobs:
                       """+m[0])
           # After the third strike, a fresh R performs GU's Spirit Roundslash.
           sub(drv,r"if\(s->move==W_BIG\)\{(?=\s+/\* Debounce)",lambda m:m[0]+"""
+                  if(ml_sacred_len==319u&&frame>=210.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
+                      WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;
+                      d.heading=o->base.heading;return d;
+                  }""")
+          # Sacred stance: no 3.5 s timeout, and left stick + B dashes without leaving it.
+          sub(core,r"unsigned ml_sacred_len;",lambda m:"unsigned ml_sacred_len,ml_sacred_flag;")
+          sub(g,r"extern unsigned ml_sacred_len;",lambda m:"extern unsigned ml_sacred_len,ml_sacred_flag;\nstatic u32 ml_b_prev,ml_dash_req;")
+          for name in (core,drv):
+              sub(name,r"s->hold_seconds>=3\.5f",lambda m:"s->hold_seconds>=(ml_sacred_flag?30.f:3.5f)")
+          sub(drv,r"if\(\(fresh&ML_B\)&&!\(fresh&ML_R\)&&s->controls\.buttons\[3\]\.edge&&",
+              lambda m:"if(!(ml_sacred_flag&&b->magnitude>=50)&&"+m[0][3:])
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""{
+                          static float left;static u32 head;
+                          if(world.move==W_SHEATHE&&ml_sacred){
+                              if(ml_dash_req&&left<=0.f&&o.base.magnitude>=50){left=.25f;head=o.base.input_heading;}
+                              if(left>0.f){
+                                  float step=(dt<left?dt:left)*880.f;left-=dt;
+                                  set_real(a,0x40,real(a,0x40)+world_sin(head)*step);
+                                  set_real(a,0x48,real(a,0x48)+world_sin(head+16384u)*step);
+                              }
+                          }else left=0.f;
+                          ml_dash_req=0;
+                      }
+                      """+m[0])
+          # Diagnostic: charge level, hold time and the installed slash clip's length.
+          sub("world_adapter.inc",r"sacred_struck=0;\}",lambda m:"""sacred_struck=0;
+                      if(ml_sacred){
+                          void *res=(void *)(uptr)word(a,0xf04+5*4);u32 bk=res?word(res,0x64):0;
+                          u32 h=bk?word((void *)(uptr)bk,8+4*212):0;
+                          u32 fr=h?word((void *)(uptr)(h<0x01000000u?bk+h:h),8):0;
+                          log_event("sacred_slash",(u32)(uptr)a,world_sacred,(u32)(v_charge*1000.f),fr);
+                      }
+                      v_charge=0;}""")
+          PY
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+          rustup toolchain install nightly --component rust-src
+          cargo +nightly install cargo-mhgu-forge --version 1.5.0 --locked
+      - name: Build
+        working-directory: 01_plugins/mhw_ls_rebuild
+        run: |
+          rm -f mhw_ls_rebuild.nro
+          cargo forge build --release
+          test -f mhw_ls_rebuild.nro
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mhw_ls_rebuild-${{ matrix.variant }}
+          path: 01_plugins/mhw_ls_rebuild/mhw_ls_rebuild.nro
+          if-no-files-found: error
+ub(drv,r"if\(s->move==W_BIG\)\{(?=\s+/\* Debounce)",lambda m:m[0]+"""
                   if(ml_sacred_len==319u&&frame>=210.f&&(b->held&ML_R)&&s->controls.buttons[2].edge){
                       WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;
                       d.heading=o->base.heading;return d;
