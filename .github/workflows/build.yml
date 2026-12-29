@@ -261,7 +261,12 @@ jobs:
                   }else if(world.move==W_BIG&&ml_sacred_len){
                       if(real(a,FRAME)<25.f){
                           /* Timed counter: released just as the attack landed, no level cost. */
-                          *(unsigned char *)((uptr)a+0x31e0)=0;ml_sacred_parried=1;
+                          *(unsigned char *)((uptr)a+0x31e0)=0;
+                          if(!ml_sacred_parried){
+                              ml_sacred_parried=1;
+                              unsigned rk=((unsigned (*)(void *))(main_base+0x119ed80))(a);
+                              if(rk<3)((void (*)(void *,int))(main_base+0x119ed98))(a,1);
+                          }
                           log_event("sacred_timed_counter",(u32)(uptr)a,(u32)real(a,FRAME),0,0);
                       }else{
                           /* Hyper armor: no flinch, reduced damage. */
@@ -272,6 +277,30 @@ jobs:
               unsigned armored=eligible&&(world_armor>0||hyper);""")
           sub(drv,r"if\(s->move==W_SHEATHE\)\{",lambda m:m[0]+"""
                   if(ml_sacred_break){ml_sacred_break=0;WDecision d=w_leave(s);d.kind=W_IDLE;return d;}""")
+          # Spirit Roundslash after a full charge or any Sacred counter.
+          sub(core,r"ml_sacred_parried;",lambda m:"ml_sacred_parried,ml_sacred_queue,ml_sacred_grace;")
+          sub(g,r"ml_sacred_parried;",lambda m:"ml_sacred_parried,ml_sacred_queue,ml_sacred_grace;")
+          sub("world_adapter.inc",r"ml_sacred_parried=0;",lambda m:m[0]+"ml_sacred_queue=ml_sacred_grace=0;")
+          sub("world_adapter.inc",r"ml_sacred_break=1;ml_sacred=0;",lambda m:m[0]+"ml_sacred_grace=45;")
+          sub(drv,r"if\(ml_sacred_len==141u&&frame>=105\.f&&\(b->held&ML_R\)&&s->controls\.buttons\[2\]\.edge\)\{",
+              lambda m:"""unsigned open=ml_sacred_len&&(ml_sacred_parried||ml_sacred_len==141u);
+                  float at=ml_sacred_len==141u?105.f:ml_sacred_len==59u?48.f:20.f;
+                  if(open&&frame>=8.f&&(b->held&ML_R)&&s->controls.buttons[2].edge)ml_sacred_queue=1;
+                  if(open&&ml_sacred_queue&&frame>=at){ml_sacred_queue=0;ml_sacred_grace=0;""")
+          sub(drv,r"if\(!s->move\)\{\s+source=w_guild_source",lambda m:"""{
+                  static unsigned r_was;
+                  unsigned now=b->held&ML_R,edge=now&&!r_was;r_was=now;
+                  if(!s->move&&ml_sacred_grace&&edge&&o->grounded){
+                      ml_sacred_grace=0;
+                      WDecision d=w_leave(s);d.kind=W_NATIVE;d.native_action=30;d.heading=b->heading;return d;
+                  }
+              }
+              """+m[0])
+          # keep the window open for a moment after the slash ends
+          sub("world_adapter.inc",r"sacred_anim\(a,ml_sacred",lambda m:"""if(world.move==W_BIG&&ml_sacred_len){
+                          if(ml_sacred_parried||ml_sacred_len==141u)ml_sacred_grace=45;
+                      }else if(ml_sacred_grace)--ml_sacred_grace;
+                      """+m[0])
           PY
       - name: Install tools
         run: |
