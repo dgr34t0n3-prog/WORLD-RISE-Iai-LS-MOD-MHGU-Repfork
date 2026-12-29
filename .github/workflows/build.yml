@@ -63,11 +63,14 @@ jobs:
           sub(f,r"i<8;\+\+i\)\{world_follow\[i\]\.live=0",lambda m:"i<11;++i){world_follow[i].live=0")
           sub(f,r"i<8;(\+\+i\)\{\s+WFollow \*job=world_follow\+i;)",lambda m:"i<11;"+m[1])
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+f"""
-              /* Extra delayed hits after a successful Iai Spirit Slash counter. */
-              for(unsigned n=0;n<(world_sacred?(world_sacred<{sacred}u?world_sacred:{sacred}u):job->kind==3?{hits}u:0u);++n){{
+              /* Extra delayed hits. Sacred on red or Valor blade: three staged hits. */
+              const unsigned staged=world_sacred&&tier>=3u;
+              if(staged){{job->remaining=.2f;job->emitted=10;}}
+              const unsigned extra=staged?2u:world_sacred?(world_sacred<{sacred}u?world_sacred:{sacred}u):job->kind==3?{hits}u:0u;
+              for(unsigned n=0;n<extra;++n){{
                   world_follow[8+n]=*job;
-                  world_follow[8+n].remaining+=.1f*(float)(n+1);
-                  world_follow[8+n].emitted=n+1;
+                  world_follow[8+n].remaining+=(staged?.25f:.1f)*(float)(n+1);
+                  world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
           sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};world_sacred=ml_sacred?1u+(v_charge>=1.f)+(v_charge>=2.f):0u;v_charge=0;")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
@@ -102,25 +105,31 @@ jobs:
           # Sacred Sheathe charge: time held in the stance sets level 1 to 3.
           sub(g,r"v_owed;",lambda m:m[0]+"\nstatic float v_charge;")
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(world.move==W_SHEATHE)v_charge+=dt;else if(world.move!=W_BIG)v_charge=0;\n            "+m[0])
-          # Sacred Sheathe animations: after ZR+B, point the stance and Big Iai slots at
-          # the copied clips (208 and 212). Motion ids stay the same, so move logic is unchanged.
-          code="""static u32 sa_orig[7];
-          static void sacred_anim(void *a,u32 motion)
+          # Sacred Sheathe animations: overwrite the motion headers with the copied clips
+          # while ZR+B is armed, and restore them otherwise. Motion ids stay the same.
+          code="""static u32 sa_save[7][16],sa_valid[7],sa_last=~0u;
+          static void sacred_anim(void *a)
           {
-              static const u16 slots[7]={251,230,238,239,240,241,245};
-              u32 i=0;while(i<7&&motion!=0x500u+slots[i])++i;
-              if(i==7)return;
+              static const uint16_t slots[7]={251,230,238,239,240,241,245};
               void *res=(void *)(uptr)word(a,0xf04+5*4);
-              void *bank=res?(void *)(uptr)word(res,0x64):0;
-              if(!bank||word(bank,0)!=0x00544d4cu||u16(bank,6)<=251)return;
-              u32 alt=word(bank,8+4*(i<3?208:212)),entry=8+4*slots[i],cur=word(bank,entry);
-              if(!alt||!cur)return;
-              if(cur!=alt)sa_orig[i]=cur;
-              if(sa_orig[i])put(bank,entry,ml_sacred?alt:sa_orig[i]);
+              u32 bank=res?word(res,0x64):0;
+              if(!bank||word((void *)(uptr)bank,0)!=0x00544d4cu||u16((void *)(uptr)bank,6)<=251)return;
+              for(u32 i=0;i<7;++i){
+                  u32 h=word((void *)(uptr)bank,8+4*slots[i]);
+                  u32 n=word((void *)(uptr)bank,8+4*(i<3?208:212));
+                  if(!h||!n)continue;
+                  u32 *to=(u32 *)(uptr)(h<0x01000000u?bank+h:h);
+                  const u32 *alt=(const u32 *)(uptr)(n<0x01000000u?bank+n:n);
+                  u32 same=1;for(u32 k=0;k<16;++k)if(to[k]!=alt[k])same=0;
+                  if(!same){for(u32 k=0;k<16;++k)sa_save[i][k]=to[k];sa_valid[i]=1;}
+                  if(ml_sacred){for(u32 k=0;k<16;++k)to[k]=alt[k];}
+                  else if(same&&sa_valid[i]){for(u32 k=0;k<16;++k)to[k]=sa_save[i][k];}
+              }
+              if(sa_last!=ml_sacred){sa_last=ml_sacred;log_event("sacred_anim",(u32)(uptr)a,ml_sacred,bank,0);}
           }
           """
-          sub(g,r'static uptr __attribute__\(\(pcs\("aapcs-vfp"\)\)\) layer_hook',lambda m:code.replace("u16 slots","uint16_t slots")+m[0])
-          sub(g,r"uptr result=original_layer\(a,layer,motion",lambda m:"if(layer==0&&local_ls(a))sacred_anim(a,motion);\n    "+m[0])
+          sub(g,r'#include "world_adapter\.inc"',lambda m:code+m[0])
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"sacred_anim(a);\n            "+m[0])
           # Sacred stance: hold ZR to charge, let go to slash (and counter).
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sr_held,sr_pulse;")
           sub(g,r"ml_b_was=\(raw&0x4000\)!=0;",lambda m:m[0]+"""
@@ -129,6 +138,13 @@ jobs:
                   else if(sr_held){sr_held=0;sr_pulse=20;}
               }else if(!ml_sacred)sr_held=sr_pulse=0;
               if(sr_pulse){--sr_pulse;held=(held&~ML_ZR)|ML_R;}""")
+          # Stage motion values for the Sacred slash.
+          sub(f,r"/\* Native3798cc skips hit visuals",lambda m:"""if(job->kind!=1&&job->emitted>=10){
+                  static const uint16_t stage[3]={63,164,330};
+                  *(uint16_t *)((uptr)collider+0x38)=stage[job->emitted-10];
+              }
+              """+m[0])
+          sub(f,r"world_fx_hit\(a,point,job->emitted\);",lambda m:"world_fx_hit(a,point,job->emitted>=10?job->emitted-10:job->emitted);")
           PY
       - name: Install tools
         run: |
