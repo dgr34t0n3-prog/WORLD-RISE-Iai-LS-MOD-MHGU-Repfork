@@ -332,6 +332,26 @@ jobs:
                               if(sacred_struck==3&&ml_sacred_len==141u&&ml_valor_active(a)){
                                   ((void (*)(void *,int))(main_base+0x2a3284))(a,(int)word(a,10128));v_actor=0;
                               }""")
+          # Diagnostics: build stamp, motion value written per delayed hit, Valor state at Helm contact.
+          sub(g,r'if\(sa_last!=ml_sacred\)\{sa_last=ml_sacred;',lambda m:m[0]+'log_event("rise_build",(u32)(uptr)a,0x1230u,0,0);')
+          sub(f,r'log_event\("world_burst",',lambda m:'log_event("rise_hit",(u32)(uptr)a,job->kind,*(uint16_t *)((uptr)collider+0x38),job->emitted);\n    '+m[0])
+          sub(f,r"if\(helm&&!helm_paid&&ml_valor_active\(a\)\)\{",lambda m:'if(helm&&!helm_paid)log_event("rise_valor",(u32)(uptr)a,ml_valor_active(a)!=0,word(a,10128),0);\n    '+m[0])
+          # Each Sacred slash hits on its own, at exactly 25/50/110 MV. The blade's own
+          # Big Iai contact is switched off so it no longer decides whether slashes 2 and 3 exist.
+          sub(g,r"static u32 sac_face;",lambda m:m[0]+"\nstatic u32 sacred_hit;")
+          sub("world_adapter.inc",r"sacred_struck=0;",lambda m:m[0]+"sacred_hit=0;")
+          sub(f,r"u32 result=world_original_monster_query\(manager,attack,target\);",
+              lambda m:"if(own&&world.move==W_BIG&&ml_sacred_len)return 0;\n    "+m[0])
+          sub("world_adapter.inc",r"int playing=world_bound&&u16\(a,MOTION\)==0x500\+world\.slot;",lambda m:m[0]+"""
+                          unsigned slashes=ml_sacred_len==141u?3u:ml_sacred_len==59u?2u:1u;
+                          if(playing&&sacred_hit<slashes&&real(a,FRAME)>=land[sacred_hit]){
+                              WFollow slash={0};slash.kind=2;slash.tier=3;slash.emitted=10+sacred_hit;
+                              float at_point[3]={real(a,0x40)+world_sin(sac_face)*180.f,real(a,0x44)+100.f,
+                                  real(a,0x48)+world_sin(sac_face+16384u)*180.f};
+                              unsigned made=world_burst(a,&slash,at_point);
+                              log_event("rise_slash",(u32)(uptr)a,sacred_hit,made,(u32)real(a,FRAME));
+                              ++sacred_hit;
+                          }""")
           PY
       - name: Install tools
         run: |
