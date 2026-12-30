@@ -59,6 +59,10 @@ jobs:
               if base == 0 || a == 0 || read(a + 0x13cc) & 1 == 0 {
                   return;
               }
+              // Long Sword has its own Valor handling in the Long Sword mod.
+              if read(a) == base + 0x0174_CF64 {
+                  return;
+              }
               let style: extern "C" fn(u32) -> i32 =
                   unsafe { core::mem::transmute((base + 0x268818) as usize) };
               if style(a) != 4 {
