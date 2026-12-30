@@ -323,10 +323,10 @@ jobs:
           sub(f,r"world_follow_captured=1;",lambda m:m[0]+"""
               if(helm&&!helm_paid&&ml_valor_active(a)){
                   u32 have=word(a,10128);
-                  ((void (*)(void *,int))(main_base+0x2a3284))(a,(int)(have<700u?have:700u));
+                  put(a,10128,have-have/2u);
                   helm_paid=1;v_actor=0;
               }""")
-          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(world.move!=W_DOWN)helm_paid=0;\n            "+m[0])
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(!world_helm_active(a))helm_paid=0;\n            "+m[0])
           # The third slash of a full-charge Sacred release ends Valor.
           sub("world_adapter.inc",r"\+\+sacred_struck;",lambda m:m[0]+"""
                               if(sacred_struck==3&&ml_sacred_len==141u&&ml_valor_active(a)){
