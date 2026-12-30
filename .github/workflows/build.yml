@@ -5,9 +5,6 @@ on:
       iss_damage:
         description: "Iai Spirit Slash damage (1.0 = full, repo default is 0.50)"
         default: "1.0"
-      helm_percent:
-        description: "Helm Breaker delayed hit damage, percent of the counter hit"
-        default: "75"
       sacred_hits:
         description: "Most extra hits from a charged Sacred Sheathe (0 to 3)"
         default: "3"
@@ -43,7 +40,6 @@ jobs:
       - name: Patch delayed hits
         env:
           EXTRA: ${{ inputs.extra_hits }}
-          HELM_PCT: ${{ inputs.helm_percent }}
           SACRED: ${{ inputs.sacred_hits }}
           VALOR_DRAIN: ${{ inputs.valor_drain }}
         run: |
@@ -78,8 +74,7 @@ jobs:
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
           sub(f,r"unsigned source=\(job->kind==1\?\(job->emitted==6\?1020:1000\):1010\)\+job->tier",
               lambda m:"unsigned source=1010+job->tier")
-          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"{uint16_t *mv=(uint16_t *)((uptr)collider+0x38);"
-              f"*mv=(uint16_t)((*mv*{int(os.environ['HELM_PCT'])}u+50u)/100u);}}")
+          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"*(uint16_t *)((uptr)collider+0x38)=20;")
           # Sacred Sheathe: physical ZR+B arms it, physical R+B is the plain Special Sheathe.
           g="gu_adapter.c"
           sub(g,r"sample_sequence,pad_valid;",lambda m:m[0]+"\nstatic u32 ml_sacred,ml_b_was,world_sacred;")
@@ -110,6 +105,7 @@ jobs:
           # Sacred Sheathe animations: overwrite the motion headers with the copied clips
           # while ZR+B is armed, and restore them otherwise. Motion ids stay the same.
           code="""static u32 sa_save[7][16],sa_valid[7],sa_last=~0u;
+          static u32 sd_clip;
           static void sacred_anim(void *a,u32 on)
           {
               static const uint16_t slots[7]={251,230,238,239,240,241,245};
@@ -121,11 +117,22 @@ jobs:
                   u32 n=word((void *)(uptr)bank,8+4*(i<3?208:212));
                   if(!h||!n)continue;
                   u32 *to=(u32 *)(uptr)(h<0x01000000u?bank+h:h);
+                  if(i<3&&on&&sd_clip){
+                      u32 sn=word((void *)(uptr)bank,8+4*sd_clip);
+                      if(sn)n=sn;
+                  }
                   const u32 *alt=(const u32 *)(uptr)(n<0x01000000u?bank+n:n);
-                  u32 same=1;for(u32 k=0;k<16;++k)if(to[k]!=alt[k])same=0;
-                  if(!same){for(u32 k=0;k<16;++k)sa_save[i][k]=to[k];sa_valid[i]=1;}
+                  static const uint16_t ours[6]={208,212,216,217,218,219};
+                  u32 mine=0;
+                  for(u32 c=0;c<6;++c){
+                      u32 q=word((void *)(uptr)bank,8+4*ours[c]);if(!q)continue;
+                      const u32 *x=(const u32 *)(uptr)(q<0x01000000u?bank+q:q);
+                      u32 same=1;for(u32 k=0;k<16;++k)if(to[k]!=x[k])same=0;
+                      if(same)mine=1;
+                  }
+                  if(!mine){for(u32 k=0;k<16;++k)sa_save[i][k]=to[k];sa_valid[i]=1;}
                   if(on){for(u32 k=0;k<16;++k)to[k]=alt[k];}
-                  else if(same&&sa_valid[i]){for(u32 k=0;k<16;++k)to[k]=sa_save[i][k];}
+                  else if(mine&&sa_valid[i]){for(u32 k=0;k<16;++k)to[k]=sa_save[i][k];}
               }
               if(sa_last!=ml_sacred){sa_last=ml_sacred;log_event("sacred_anim",(u32)(uptr)a,ml_sacred,bank,0);}
           }
@@ -143,7 +150,7 @@ jobs:
               if(sr_pulse){--sr_pulse;held=(held&~ML_ZR)|ML_R;}""")
           # Stage motion values for the Sacred slash.
           sub(f,r"/\* Native3798cc skips hit visuals",lambda m:"""if(job->kind!=1&&job->emitted>=10){
-                  static const uint16_t stage[3]={63,164,330};
+                  static const uint16_t stage[3]={25,50,110};
                   *(uint16_t *)((uptr)collider+0x38)=stage[job->emitted-10];
               }
               """+m[0])
@@ -184,15 +191,24 @@ jobs:
           sub(drv,r"if\(\(fresh&ML_B\)&&!\(fresh&ML_R\)&&s->controls\.buttons\[3\]\.edge&&",
               lambda m:"if(!(ml_sacred_flag&&b->magnitude>=50)&&"+m[0][3:])
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""{
-                          static float left;static u32 head;
+                          static float left,resume;static u32 head;
                           if(world.move==W_SHEATHE&&ml_sacred){
-                              if(ml_dash_req&&left<=0.f&&o.base.magnitude>=50){left=.25f;head=o.base.input_heading;}
-                              if(left>0.f){
-                                  float step=(dt<left?dt:left)*880.f;left-=dt;
-                                  set_real(a,0x40,real(a,0x40)+world_sin(head)*step);
-                                  set_real(a,0x48,real(a,0x48)+world_sin(head+16384u)*step);
+                              if(ml_dash_req&&left<=0.f&&o.base.magnitude>=50){
+                                  left=.6f;head=o.base.input_heading;resume=real(a,FRAME);
+                                  int turn=(int16_t)(uint16_t)(head-u16(a,HEADING));
+                                  sd_clip=turn>-8192&&turn<8192?216u:turn>=8192&&turn<=24576?218u:turn<=-8192&&turn>=-24576?217u:219u;
+                                  set_real(a,FRAME,0.f);
                               }
-                          }else left=0.f;
+                              if(left>0.f){
+                                  if(left>.25f){
+                                      float step=(dt<left-.25f?dt:left-.25f)*640.f;
+                                      set_real(a,0x40,real(a,0x40)+world_sin(head)*step);
+                                      set_real(a,0x48,real(a,0x48)+world_sin(head+16384u)*step);
+                                  }
+                                  left-=dt;
+                                  if(left<=0.f||sr_pulse){left=0.f;sd_clip=0;set_real(a,FRAME,resume);}
+                              }
+                          }else{left=0.f;sd_clip=0;}
                           ml_dash_req=0;
                       }
                       """+m[0])
@@ -268,7 +284,7 @@ jobs:
                               if(rk<3)((void (*)(void *,int))(main_base+0x119ed98))(a,1);
                           }
                           log_event("sacred_timed_counter",(u32)(uptr)a,(u32)real(a,FRAME),0,0);
-                      }else{
+                      }else if(real(a,FRAME)<(float)ml_sacred_len){
                           /* Hyper armor: no flinch, reduced damage. */
                           hyper=1;super=1;if(world_armor<.1f)world_armor=.1f;
                       }
@@ -301,6 +317,21 @@ jobs:
                           if(ml_sacred_parried||ml_sacred_len==141u)ml_sacred_grace=45;
                       }else if(ml_sacred_grace)--ml_sacred_grace;
                       """+m[0])
+          # Helm Breaker: 70% of the Valor gauge when it connects, not 10% on use.
+          sub("world_core.h",r"W_VALOR_HELM_COST=100",lambda m:"W_VALOR_HELM_COST=0")
+          sub(g,r"static u32 sac_face;",lambda m:m[0]+"\nstatic u32 helm_paid;")
+          sub(f,r"world_follow_captured=1;",lambda m:m[0]+"""
+              if(helm&&!helm_paid&&ml_valor_active(a)){
+                  u32 have=word(a,10128);
+                  ((void (*)(void *,int))(main_base+0x2a3284))(a,(int)(have<700u?have:700u));
+                  helm_paid=1;v_actor=0;
+              }""")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(world.move!=W_DOWN)helm_paid=0;\n            "+m[0])
+          # The third slash of a full-charge Sacred release ends Valor.
+          sub("world_adapter.inc",r"\+\+sacred_struck;",lambda m:m[0]+"""
+                              if(sacred_struck==3&&ml_sacred_len==141u&&ml_valor_active(a)){
+                                  ((void (*)(void *,int))(main_base+0x2a3284))(a,(int)word(a,10128));v_actor=0;
+                              }""")
           PY
       - name: Install tools
         run: |
