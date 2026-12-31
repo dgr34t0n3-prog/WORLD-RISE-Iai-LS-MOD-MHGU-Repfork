@@ -74,7 +74,7 @@ jobs:
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
           sub(f,r"unsigned source=\(job->kind==1\?\(job->emitted==6\?1020:1000\):1010\)\+job->tier",
               lambda m:"unsigned source=1010+job->tier")
-          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"*(uint16_t *)((uptr)collider+0x38)=20;")
+          sub(f,r"(?s)if\(job->tier==1\)\s+\*\(uint16_t \*\).*?W_HELM_RED_MV;",lambda m:"*(uint16_t *)((uptr)collider+0x38)=35;")
           # Sacred Sheathe: physical ZR+B arms it, physical R+B is the plain Special Sheathe.
           g="gu_adapter.c"
           sub(g,r"sample_sequence,pad_valid;",lambda m:m[0]+"\nstatic u32 ml_sacred,ml_b_was,world_sacred;")
@@ -150,7 +150,7 @@ jobs:
               if(sr_pulse){--sr_pulse;held=(held&~ML_ZR)|ML_R;}""")
           # Stage motion values for the Sacred slash.
           sub(f,r"/\* Native3798cc skips hit visuals",lambda m:"""if(job->kind!=1&&job->emitted>=10){
-                  static const uint16_t stage[3]={25,50,110};
+                  static const uint16_t stage[3]={48,120,220};
                   *(uint16_t *)((uptr)collider+0x38)=stage[job->emitted-10];
               }
               """+m[0])
@@ -267,8 +267,10 @@ jobs:
           sub(g,r"ml_sacred_flag;",lambda m:"ml_sacred_flag,ml_sacred_break,ml_sacred_parried;")
           sub("world_adapter.inc",r"sacred_struck=0;",lambda m:m[0]+"ml_sacred_parried=0;")
           sub("world_adapter.inc",r"unsigned armored=eligible&&world_armor>0;",lambda m:"""unsigned hyper=0;
-              if(eligible&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
-                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge<.6f&&world.rank){
+              if(packet&&world.move==W_SHEATHE&&ml_sacred)
+                  log_event("rise_sheathe_hit",(u32)(uptr)a,type|(eligible<<16),(u32)(v_charge*1000.f),world.rank);
+              if(eligible&&world.move==W_SHEATHE||eligible&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
+                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge<1.5f&&world.rank){
                       /* Passive counter while still sheathing: block, pay a level, end the stance. */
                       *(unsigned char *)((uptr)a+0x31e0)=0;
                       if(world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
