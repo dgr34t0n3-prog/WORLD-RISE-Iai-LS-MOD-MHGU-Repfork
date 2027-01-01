@@ -1,0 +1,117 @@
+name: Build Attack Speed plugin
+on:
+  workflow_dispatch:
+    inputs:
+      percent:
+        description: "How much faster attacks play, in percent"
+        default: "10"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the plugin
+        env:
+          PERCENT: ${{ inputs.percent }}
+        run: |
+          [[ "$PERCENT" =~ ^([1-9][0-9]?|100)$ ]] || { echo "Use 1 to 100"; exit 1; }
+          src=01_plugins/mhw_ls_rebuild
+          mkdir -p speed/src
+          cp -r $src/.cargo $src/link $src/armv7a-none-eabi.json $src/rust-toolchain.toml $src/Cargo.lock speed/
+          cat > speed/Cargo.toml <<'TOML'
+          [package]
+          name = "attack_speed"
+          version = "0.1.0"
+          edition = "2024"
+          [lib]
+          crate-type = ["cdylib"]
+          test = false
+          doctest = false
+          bench = false
+          [dependencies]
+          mhgu-forge = { version = "=1.5.0", features = ["imgui"] }
+          TOML
+          cat > speed/build.rs <<'RS'
+          fn main() {
+              let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+              println!("cargo:rustc-link-arg=-T{dir}/link/switch32.ld");
+              println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
+          }
+          RS
+          cat > speed/src/lib.rs <<RS
+          #![no_std]
+          use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+          use forge::log::prelude::*;
+
+          const FASTER: f32 = 1.0 + ($PERCENT as f32) / 100.0;
+          static ACTOR: AtomicU32 = AtomicU32::new(0);
+          static WROTE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+          static BEFORE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+          /* Speed up the local hunter's motion only while attacking (state 16).
+           * The game's own value is remembered so the bonus never stacks. */
+          fn tick(a: u32) {
+              if a == 0 || unsafe { core::ptr::read_volatile((a + 0x13cc) as *const u8) } & 1 == 0 {
+                  return;
+              }
+              let attacking =
+                  unsafe { core::ptr::read_volatile((a + 0x2506) as *const u16) } == 16;
+              if ACTOR.swap(a, Relaxed) != a {
+                  WROTE[0].store(0, Relaxed);
+                  WROTE[1].store(0, Relaxed);
+              }
+              for (i, offset) in [0x50cu32, 0x14b0u32].into_iter().enumerate() {
+                  let at = (a + offset) as *mut u32;
+                  let now = unsafe { core::ptr::read_volatile(at) };
+                  let ours = WROTE[i].load(Relaxed) != 0 && now == WROTE[i].load(Relaxed);
+                  if attacking && !ours {
+                      let speed = f32::from_bits(now);
+                      if speed > 0.05 && speed < 5.0 {
+                          let faster = (speed * FASTER).to_bits();
+                          BEFORE[i].store(now, Relaxed);
+                          WROTE[i].store(faster, Relaxed);
+                          unsafe { core::ptr::write_volatile(at, faster) };
+                      }
+                  } else if !attacking && ours {
+                      unsafe { core::ptr::write_volatile(at, BEFORE[i].load(Relaxed)) };
+                      WROTE[i].store(0, Relaxed);
+                  }
+              }
+          }
+
+          #[forge::hook(offset = 0x002C_BFCC)]
+          fn common1(a: u32, b: u32, c: u32, d: u32) -> u32 {
+              let value = original!(a, b, c, d);
+              tick(a);
+              value
+          }
+
+          #[forge::hook(offset = 0x002E_5810)]
+          fn common2(a: u32, b: u32, c: u32, d: u32) -> u32 {
+              let value = original!(a, b, c, d);
+              tick(a);
+              value
+          }
+
+          #[forge::entry]
+          fn main() {
+              let base = forge::mem::text_addr();
+              forge::install_hook!(base, common1);
+              forge::install_hook!(base, common2);
+              info!("[attack-speed] installed");
+          }
+          RS
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+          rustup toolchain install nightly --component rust-src
+          cargo +nightly install cargo-mhgu-forge --version 1.5.0 --locked
+      - name: Build
+        working-directory: speed
+        run: cargo forge build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attack_speed
+          path: speed/attack_speed.nro
+          if-no-files-found: error
