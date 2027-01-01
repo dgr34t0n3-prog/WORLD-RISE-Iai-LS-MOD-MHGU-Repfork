@@ -274,7 +274,7 @@ jobs:
                       /* Passive counter while still sheathing: block, pay a level, end the stance. */
                       *(unsigned char *)((uptr)a+0x31e0)=0;
                       if(world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
-                      ac_left=1.f;sd_clip=210u;set_real(a,FRAME,0.f);
+                      ac_pending=1;ml_sacred_auto=1;
                       log_event("sacred_auto_counter",(u32)(uptr)a,world.rank,0,0);
                   }else if(world.move==W_BIG&&ml_sacred_len){
                       if(real(a,FRAME)<25.f){
@@ -360,7 +360,7 @@ jobs:
           sub("world_adapter.inc",r"unsigned hyper=0;",lambda m:m[0]+"""
               if(world.move==W_SHEATHE&&ml_sacred){
                   super=0;
-                  if(ac_left>0.f)*(unsigned char *)((uptr)a+0x31e0)=0;
+                  if(ac_pending)*(unsigned char *)((uptr)a+0x31e0)=0;
               }""")
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""if(ac_left>0.f){
                           ml_dash_req=0;sr_held=sr_pulse=0;ac_left-=dt;
@@ -378,6 +378,23 @@ jobs:
                       if(now!=last){last=now;log_event("rise_state",(u32)(uptr)h,now,(u32)(v_charge*1000.f),world.move);}
                   }else last=0;
               }""")
+          sub(core,r"ml_sacred_grace;",lambda m:"ml_sacred_grace,ml_sacred_auto;")
+          sub(g,r"ml_sacred_grace;",lambda m:"ml_sacred_grace,ml_sacred_auto;")
+          sub(g,r"static float ac_left,sac_hold;",lambda m:m[0]+"\nstatic u32 ac_pending,rs_paid;")
+          sub("world_adapter.inc",r"ml_sacred_queue=ml_sacred_grace=0;",lambda m:m[0]+"ml_sacred_auto=0;if(ac_pending){ml_sacred_parried=1;ac_pending=0;}")
+          sub(drv,r"if\(s->move==W_SHEATHE\)\{",lambda m:m[0]+"""
+                  if(ml_sacred_auto){ml_sacred_auto=0;return enter(s,o,W_BIG,ML_R);}""")
+          # Every Spirit Roundslash that connects refills 15% of the Valor gauge (once per slash).
+          sub(f,r"u32 result=world_original_monster_query\(manager,attack,target\);",lambda m:m[0]+"""
+              if(own&&result&&!rs_paid&&world.actor){
+                  void *h=(void *)(uptr)world.actor;
+                  if(u16(h,STATE)==16&&u16(h,ACTION)==30){
+                      u32 have=word(h,10128);
+                      if(have<=1000u){have+=150u;put(h,10128,have>1000u?1000u:have);rs_paid=1;v_actor=0;
+                          log_event("rise_refill",(u32)(uptr)h,have,0,0);}
+                  }
+              }""")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(u16(a,ACTION)!=30)rs_paid=0;\n            "+m[0])
           PY
       - name: Install tools
         run: |
