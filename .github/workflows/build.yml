@@ -354,6 +354,8 @@ jobs:
                               log_event("rise_slash",(u32)(uptr)a,sacred_hit,made,(u32)real(a,FRAME));
                               ++sacred_hit;
                           }""")
+          # Custom Long Sword moves set their own speed, so make them 10% faster here.
+          sub("world_adapter.inc",r"float speed=world_motion_speed\(a,e\);",lambda m:m[0]+"speed*=1.10f;")
           PY
       - name: Install tools
         run: |
