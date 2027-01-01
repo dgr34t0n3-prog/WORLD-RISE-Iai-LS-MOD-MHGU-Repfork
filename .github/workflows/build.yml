@@ -68,7 +68,7 @@ jobs:
                   world_follow[8+n].remaining+=(staged?0.f:.1f*(float)(n+1));
                   world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{u32 lv=v_charge>=1.5f?3u:v_charge>=1.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{sac_hold=v_charge;u32 lv=v_charge>=4.5f?3u:v_charge>=3.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
@@ -122,9 +122,9 @@ jobs:
                       if(sn)n=sn;
                   }
                   const u32 *alt=(const u32 *)(uptr)(n<0x01000000u?bank+n:n);
-                  static const uint16_t ours[6]={208,212,216,217,218,219};
+                  static const uint16_t ours[7]={208,210,212,216,217,218,219};
                   u32 mine=0;
-                  for(u32 c=0;c<6;++c){
+                  for(u32 c=0;c<7;++c){
                       u32 q=word((void *)(uptr)bank,8+4*ours[c]);if(!q)continue;
                       const u32 *x=(const u32 *)(uptr)(q<0x01000000u?bank+q:q);
                       u32 same=1;for(u32 k=0;k<16;++k)if(to[k]!=x[k])same=0;
@@ -142,7 +142,7 @@ jobs:
           # Sacred stance: hold ZR to charge, let go to slash (and counter).
           sub(g,r"static float v_charge;",lambda m:m[0]+"\nstatic u32 sr_held,sr_pulse;")
           sub(g,r"ml_b_was=\(raw&0x4000\)!=0;",lambda m:m[0]+"""
-              if(ml_sacred&&v_charge>0.f){
+              if(ml_sacred&&v_charge>0.f&&ac_left<=0.f){
                   if((raw&0x4000)&&!ml_b_prev)ml_dash_req=1;
                   if(raw&0x800){sr_held=1;held&=~(ML_R|ML_ZR);}
                   else if(sr_held){sr_held=0;sr_pulse=20;}
@@ -150,7 +150,7 @@ jobs:
               if(sr_pulse){--sr_pulse;held=(held&~ML_ZR)|ML_R;}""")
           # Stage motion values for the Sacred slash.
           sub(f,r"/\* Native3798cc skips hit visuals",lambda m:"""if(job->kind!=1&&job->emitted>=10){
-                  static const uint16_t stage[3]={48,120,220};
+                  static const uint16_t stage[3]={58,150,250};
                   *(uint16_t *)((uptr)collider+0x38)=stage[job->emitted-10];
               }
               """+m[0])
@@ -192,7 +192,7 @@ jobs:
               lambda m:"if(!(ml_sacred_flag&&b->magnitude>=50)&&"+m[0][3:])
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""{
                           static float left,resume;static u32 head;
-                          if(world.move==W_SHEATHE&&ml_sacred){
+                          if(world.move==W_SHEATHE&&ml_sacred&&ac_left<=0.f){
                               if(ml_dash_req&&left<=0.f&&o.base.magnitude>=50){
                                   left=.6f;head=o.base.input_heading;resume=real(a,FRAME);
                                   int turn=(int16_t)(uint16_t)(head-u16(a,HEADING));
@@ -208,7 +208,7 @@ jobs:
                                   left-=dt;
                                   if(left<=0.f||sr_pulse){left=0.f;sd_clip=0;set_real(a,FRAME,resume);}
                               }
-                          }else{left=0.f;sd_clip=0;}
+                          }else{left=0.f;if(ac_left<=0.f)sd_clip=0;}
                           ml_dash_req=0;
                       }
                       """+m[0])
@@ -270,14 +270,14 @@ jobs:
               if(packet&&world.move==W_SHEATHE&&ml_sacred)
                   log_event("rise_sheathe_hit",(u32)(uptr)a,type|(eligible<<16),(u32)(v_charge*1000.f),world.rank);
               if(eligible&&world.move==W_SHEATHE||eligible&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
-                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge<1.5f&&world.rank){
+                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge>=2.f&&v_charge<3.f&&world.rank&&ac_left<=0.f){
                       /* Passive counter while still sheathing: block, pay a level, end the stance. */
                       *(unsigned char *)((uptr)a+0x31e0)=0;
                       if(world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
-                      ml_sacred_break=1;ml_sacred=0;
+                      ac_left=1.f;sd_clip=210u;set_real(a,FRAME,0.f);
                       log_event("sacred_auto_counter",(u32)(uptr)a,world.rank,0,0);
                   }else if(world.move==W_BIG&&ml_sacred_len){
-                      if(real(a,FRAME)<25.f){
+                      if(real(a,FRAME)<25.f&&sac_hold<2.f){
                           /* Timed counter: released just as the attack landed, no level cost. */
                           *(unsigned char *)((uptr)a+0x31e0)=0;
                           if(!ml_sacred_parried){
@@ -299,7 +299,6 @@ jobs:
           sub(core,r"ml_sacred_parried;",lambda m:"ml_sacred_parried,ml_sacred_queue,ml_sacred_grace;")
           sub(g,r"ml_sacred_parried;",lambda m:"ml_sacred_parried,ml_sacred_queue,ml_sacred_grace;")
           sub("world_adapter.inc",r"ml_sacred_parried=0;",lambda m:m[0]+"ml_sacred_queue=ml_sacred_grace=0;")
-          sub("world_adapter.inc",r"ml_sacred_break=1;ml_sacred=0;",lambda m:m[0]+"ml_sacred_grace=45;")
           sub(drv,r"if\(ml_sacred_len==141u&&frame>=105\.f&&\(b->held&ML_R\)&&s->controls\.buttons\[2\]\.edge\)\{",
               lambda m:"""unsigned open=ml_sacred_len&&(ml_sacred_parried||ml_sacred_len==141u);
                   float at=ml_sacred_len==141u?105.f:ml_sacred_len==59u?48.f:20.f;
@@ -356,6 +355,19 @@ jobs:
                           }""")
           # Custom Long Sword moves set their own speed, so make them 10% faster here.
           sub("world_adapter.inc",r"float speed=world_motion_speed\(a,e\);",lambda m:m[0]+"speed*=1.10f;")
+          # Auto-counter animation, and the stance can be knocked out outside that window.
+          sub(g,r"static u32 sac_face;",lambda m:m[0]+"\nstatic float ac_left,sac_hold;")
+          sub("world_adapter.inc",r"unsigned hyper=0;",lambda m:m[0]+"""
+              if(world.move==W_SHEATHE&&ml_sacred){
+                  super=0;
+                  if(ac_left>0.f)*(unsigned char *)((uptr)a+0x31e0)=0;
+              }""")
+          sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"""if(ac_left>0.f){
+                          ml_dash_req=0;sr_held=sr_pulse=0;ac_left-=dt;
+                          if(world.move!=W_SHEATHE){ac_left=0.f;sd_clip=0;}
+                          else if(ac_left<=0.f){sd_clip=0;ml_sacred_break=1;ml_sacred=0;ml_sacred_grace=45;}
+                      }
+                      """+m[0])
           PY
       - name: Install tools
         run: |
