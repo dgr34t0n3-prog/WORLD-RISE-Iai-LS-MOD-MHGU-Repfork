@@ -68,7 +68,7 @@ jobs:
                   world_follow[8+n].remaining+=(staged?0.f:.1f*(float)(n+1));
                   world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{sac_hold=v_charge;u32 lv=v_charge>=4.5f?3u:v_charge>=3.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{sac_hold=v_charge;u32 lv=v_charge>=4.f?3u:v_charge>=3.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
@@ -269,15 +269,15 @@ jobs:
           sub("world_adapter.inc",r"unsigned armored=eligible&&world_armor>0;",lambda m:"""unsigned hyper=0;
               if(packet&&world.move==W_SHEATHE&&ml_sacred)
                   log_event("rise_sheathe_hit",(u32)(uptr)a,type|(eligible<<16),(u32)(v_charge*1000.f),world.rank);
-              if(eligible&&world.move==W_SHEATHE||eligible&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
-                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge>=2.f&&v_charge<3.f&&world.rank&&ac_left<=0.f){
+              if(packet&&world.move==W_SHEATHE||packet&&world.move&&world_bound&&u16(a,STATE)==16&&u16(a,ACTION)==w_action(world.move)){
+                  if(world.move==W_SHEATHE&&ml_sacred&&v_charge<2.f&&world.rank&&ac_left<=0.f){
                       /* Passive counter while still sheathing: block, pay a level, end the stance. */
                       *(unsigned char *)((uptr)a+0x31e0)=0;
                       if(world.rank<4)((void (*)(void *,int))(main_base+0x119ed98))(a,-1);
                       ac_left=1.f;sd_clip=210u;set_real(a,FRAME,0.f);
                       log_event("sacred_auto_counter",(u32)(uptr)a,world.rank,0,0);
                   }else if(world.move==W_BIG&&ml_sacred_len){
-                      if(real(a,FRAME)<25.f&&sac_hold<2.f){
+                      if(real(a,FRAME)<25.f){
                           /* Timed counter: released just as the attack landed, no level cost. */
                           *(unsigned char *)((uptr)a+0x31e0)=0;
                           if(!ml_sacred_parried){
@@ -368,6 +368,16 @@ jobs:
                           else if(ac_left<=0.f){sd_clip=0;ml_sacred_break=1;ml_sacred=0;ml_sacred_grace=45;}
                       }
                       """+m[0])
+          # Diagnostic for roars: record hunter state changes while the Sacred stance is armed.
+          sub(g,r"static void ml_follow_fallback\(void\)\n\{",lambda m:m[0]+"""
+              {
+                  static u32 last;
+                  void *h=(void *)(uptr)world.actor;
+                  if(h&&ml_sacred&&local_ls(h)){
+                      u32 now=((u32)u16(h,STATE)<<16)|u16(h,ACTION);
+                      if(now!=last){last=now;log_event("rise_state",(u32)(uptr)h,now,(u32)(v_charge*1000.f),world.move);}
+                  }else last=0;
+              }""")
           PY
       - name: Install tools
         run: |
