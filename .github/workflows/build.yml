@@ -386,7 +386,7 @@ jobs:
                   if(ml_sacred_auto){ml_sacred_auto=0;return enter(s,o,W_BIG,ML_R);}""")
           # Every Spirit Roundslash that connects refills 15% of the Valor gauge (once per slash).
           sub(f,r"u32 result=world_original_monster_query\(manager,attack,target\);",lambda m:m[0]+"""
-              if(own&&result&&!rs_paid&&world.actor){
+              if(result&&!rs_paid&&world.actor&&(uptr)attack==(uptr)world.actor+0x3020){
                   void *h=(void *)(uptr)world.actor;
                   if(u16(h,STATE)==16&&u16(h,ACTION)==30){
                       u32 have=word(h,10128);
@@ -395,6 +395,13 @@ jobs:
                   }
               }""")
           sub("world_adapter.inc",r"world_detector_tick\(a,dt\);",lambda m:"if(u16(a,ACTION)!=30)rs_paid=0;\n            "+m[0])
+          # Record the gauge when each Roundslash starts, to check the refill.
+          sub("world_adapter.inc",r"if\(u16\(a,ACTION\)!=30\)rs_paid=0;",lambda m:"""{
+                          static u32 was;u32 is=u16(a,STATE)==16&&u16(a,ACTION)==30;
+                          if(is&&!was)log_event("rise_roundslash",(u32)(uptr)a,word(a,10128),0,0);
+                          was=is;
+                      }
+                      """+m[0])
           PY
       - name: Install tools
         run: |
