@@ -68,7 +68,7 @@ jobs:
                   world_follow[8+n].remaining+=(staged?0.f:.1f*(float)(n+1));
                   world_follow[8+n].emitted=staged?11+n:n+1;
               }}""")
-          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{sac_hold=v_charge;u32 lv=v_charge>=4.f?3u:v_charge>=3.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
+          sub("world_adapter.inc",r"world_follow\[7\]=\(WFollow\)\{0\};",lambda m:m[0]+"world_follow[8]=world_follow[9]=world_follow[10]=(WFollow){0};{sac_hold=v_charge;u32 lv=v_charge>=3.f?3u:v_charge>=2.f?2u:1u;if(world.rank<4&&lv>world.rank)lv=world.rank;world_sacred=ml_sacred?lv:0u;ml_sacred_len=!ml_sacred?0u:lv>=3u?141u:lv==2u?59u:26u;sacred_struck=0;}")
           # Valor blue blade is rank 4: treat it as red so delayed hits still fire.
           sub(f,r"if\(helm&&tier>3\)\{",lambda m:"if(tier>3){")
           # Helm Breaker delayed hits use the same hit record as the Iai counter's.
